@@ -1,5 +1,4 @@
 #pragma once
-#include <atomic>
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -20,12 +19,6 @@ std::string code(const Json&, const std::string& key);
 Id integer(const Json&, const std::string& key, Id low = 1, Id high = 2147483647);
 std::string date(const Json&);
 const Json& items(const Json&, const char* key, size_t low, size_t high);
-enum class Level { DEBUG, INFO, WARN, ERROR };
-Level level(std::string_view);
-void log(Level, const std::string&);
-struct Metrics {
-    std::atomic_uint64_t active{}, queued{}, success{}, fail{}, confirmed{}, waiting{}, cancelled{},
-        busy{}, micros{};
-    Json snapshot() const;
-};
+enum class Level { INFO, ERROR };
+void log(Level, std::string_view message);
 } // namespace rs

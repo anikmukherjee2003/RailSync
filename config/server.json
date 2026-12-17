@@ -8,6 +8,5 @@
   "read_ms": 15000,
   "write_ms": 5000,
   "busy_ms": 5000,
-  "session_seconds": 3600,
-  "log_level": "INFO"
+  "session_seconds": 3600
 }

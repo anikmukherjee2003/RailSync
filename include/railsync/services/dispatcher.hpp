@@ -4,9 +4,7 @@
 namespace rs {
 struct Dispatcher {
     Database& db;
-    Metrics& metrics;
     int ttl;
-    Level threshold;
     Json handle(const std::string&);
 
   private:

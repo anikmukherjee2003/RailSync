@@ -1,74 +1,44 @@
-# Architecture and operations
+# Server architecture
 
-```mermaid
-flowchart TD
-    CLI[Terminal or script] -->|TCP| L[Linux listener]
-    B[railsync_bench] -->|TCP| L
-    L --> Q[Bounded task queue]
-    Q --> W[Fixed worker pool]
-    W --> F[Frame reader and JSON parser]
-    F --> D[Dispatcher]
-    D --> A[Authentication and permissions]
-    A --> C[Catalog]
-    A --> R[Reservation engine]
-    R --> P[Promotion]
-    A --> M[Atomic metrics]
-    C --> S[Worker SQLite connection]
-    P --> S
-    R --> S
-    A --> S
-    S --> DB[(SQLite WAL)]
-```
+The [server entry point](../apps/server_main.cpp) parses configuration, initializes the SQLite schema and optionally loads the [seed data](../database/seed.sql). CMake embeds both SQL files. The listener prints `READY <port>` only after binding and creating the worker pool.
 
-The server initializes the schema before announcing readiness. Linux `poll` watches a nonblocking listen socket and a `signalfd`. A connection becomes one packaged task. Its worker handles successive frames serially. An idle CLI holds no socket between menu choices. For scripted clients see [the wire contract](protocol.md).
-
-The common library links all three executables. The network layer knows file descriptors, deadlines and bytes. The protocol layer builds envelopes. The dispatcher validates inputs, checks roles and measures request time. Catalog and booking functions consume validated fields and return JSON values. `Trip` carries the resolved journey, class and stop indices between queries. SQL strings are fixed and runtime values are bound. CMake embeds the schema and demo SQL, so server startup only needs the config and writable database directory.
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant W as Worker
-    participant D as Dispatcher
-    participant E as Booking engine
-    participant S as SQLite
-    C->>W: Length and book_ticket JSON
-    W->>D: Validated frame bytes
-    D->>S: Check session digest and expiry
-    D->>E: User ID and payload
-    E->>S: BEGIN IMMEDIATE
-    E->>S: Resolve interval and insert waiting party
-    E->>S: Probe free seats in coach and number order
-    alt Entire party fits
-        E->>S: Confirm and insert all segments
-    else No complete fit
-        E->>S: Read queue position
-    end
-    E->>S: Read details and COMMIT
-    E-->>D: PNR and passenger details
-    D-->>W: Response and updated counters
-    W-->>C: Length and JSON
-```
+| Component | Responsibility |
+|---|---|
+| [Listener](../src/network/server.cpp) | Admit connections, enforce the connection limit and coordinate shutdown |
+| [Pool](../src/concurrency/pool.cpp) | Queue one task per socket and execute it on a fixed worker |
+| [Socket](../src/network/socket.cpp) | Own the file descriptor, poll for readiness and transfer framed bytes |
+| [Dispatcher](../src/services/dispatcher.cpp) | Validate the [request](protocol.md), check permissions and return structured replies |
+| [Catalog](../src/services/catalog.cpp) | Look up schedules and inventory, create stations, trains and dated runs |
+| [Engine](../src/booking/engine.cpp) | Resolve intervals, assign seats and promote waiting parties |
+| [Storage](../src/storage/database.cpp) | Manage connections, prepared statements and transactions |
 
 ## Configuration
 
-All keys in `config/server.json` are required. A path is relative to the process working directory unless absolute.
+Pass `--config FILE` to override [config/server.json](../config/server.json). Paths are relative to the process working directory unless absolute. All fields are required.
 
 | Field | Default | Meaning |
 |---|---|---|
-| bind, port | 127.0.0.1, 7575 | Numeric IPv4 or localhost. Port 0 requests an ephemeral port |
-| database | railsync.db | Persistent file with WAL support |
+| bind, port | 127.0.0.1, 7575 | IPv4 or localhost. Port 0 requests an ephemeral port |
+| database | railsync.db | Persistent SQLite file with WAL support |
 | workers | 8 | 1–256 threads |
-| queue | 128 | 1–8192 tasks, also requested kernel backlog |
-| max_connections | 136 | 1–10000 accepted active and pending connections |
-| read_ms, write_ms | 15000, 5000 | 1–600000 ms for each full frame |
-| busy_ms | 5000 | 0–600000 ms SQLite busy timeout |
+| queue | 128 | 1–8192 pending tasks, also the requested TCP backlog |
+| max_connections | 136 | 1–10000 accepted active and queued connections |
+| read_ms, write_ms | 15000, 5000 | 1–600000 ms per complete frame |
+| busy_ms | 5000 | 0–600000 ms SQLite lock timeout |
 | session_seconds | 3600 | 1–2592000 seconds from login |
-| log_level | INFO | DEBUG, INFO, WARN or ERROR |
 
-The effective accepted capacity is bounded by both max_connections and workers plus queue. The kernel also limits pending connects. Size the worker count with password hashing in mind. Simultaneous Argon2id calls each consume the library's interactive memory budget.
+A connection occupies one worker until EOF, a socket failure, timeout or shutdown. The [concurrency notes](concurrency.md) specify admission and shutdown behavior. Server diagnostics on stderr omit payloads, session tokens and passenger details.
 
-## Observability
+## Access control
 
-`metrics` returns process-local counts. Successful and unsuccessful requests include frames passed to the dispatcher. Incomplete frames, rejected connections and socket failures are outside that count. Average microseconds spans parsing through dispatch and excludes queue time, socket transfer and response serialization. Confirmed and waitlisted count initial booking outcomes. Later promotions change stored status. A successful cancellation of either state increments cancellations. Busy counts surfaced database lock errors. Values are sampled independently and the metrics request itself finishes after its snapshot.
+[Authentication](../src/security/auth.cpp) uses libsodium Argon2id with interactive cost limits. Session tokens contain 32 random bytes. SQLite stores the token digest and expiration time. Login clears expired rows. Logout checks validity and deletes the token in one statement. A session revoked during a request does not interrupt work that was already authorized.
 
-One synchronized stderr line per logged request includes UTC time, severity, thread, request ID, operation, elapsed microseconds and a safe error code. DEBUG adds connection diagnostics. The logger omits bodies, responses and session fields. Use opaque correlation IDs. See [concurrency](concurrency.md) for shutdown behavior.
+Public registration always creates a passenger. To provision an administrator locally, supply a password on standard input. Use the same configuration as the server. With the README setup, run this in the original shell after stopping the server, where `$run` still points to its directory. The command exits after creating the account.
+
+```bash
+read -rsp 'Admin password (10+ bytes) ' pw && echo
+printf '%s\n' "$pw" | ./build/release/railsync_server --config "$run/server.json" --admin manager
+unset pw
+```
+
+Only administrators can submit catalog changes through the scripted client. All ticket queries and cancellations require ownership, including those from administrators. Use loopback and synthetic credentials. The transport has no TLS or per-user rate limiting.

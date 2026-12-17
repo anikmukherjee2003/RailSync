@@ -50,6 +50,7 @@ Json login(Database& db, const Json& p, int ttl) {
         throw Error("AUTH", "Invalid credentials");
     auto id = s.number();
     auto role = s.text(2);
+    // Release the read snapshot before acquiring the session write transaction.
     s.reset();
     auto token = random_id(32);
     Transaction tx(db);
@@ -59,6 +60,8 @@ Json login(Database& db, const Json& p, int ttl) {
     return {{"session", token}, {"role", role}, {"expires_in", ttl}};
 }
 User authenticate(Database& db, const std::string& token) {
+    if (token.size() != 64)
+        throw Error("AUTH", "Login required or session expired");
     auto q = db.query("SELECT u.id,u.role FROM users u JOIN sessions s ON u.id=s.user_id WHERE "
                       "digest=? AND expires>unixepoch()",
                       digest(token));
@@ -67,6 +70,9 @@ User authenticate(Database& db, const std::string& token) {
     return {q.number(), q.text(1) == "ADMIN"};
 }
 void logout(Database& db, const std::string& token) {
-    db.query("DELETE FROM sessions WHERE digest=?", digest(token)).run();
+    // Validate and revoke in one statement, including concurrent logout attempts.
+    db.query("DELETE FROM sessions WHERE digest=? AND expires>unixepoch()", digest(token)).run();
+    if (db.changed() != 1)
+        throw Error("AUTH", "Login required or session expired");
 }
 } // namespace rs

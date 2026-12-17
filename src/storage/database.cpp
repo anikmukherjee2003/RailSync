@@ -71,9 +71,7 @@ int Database::changed() const {
     return sqlite3_changes(handle.get());
 }
 void Database::initialize(bool demo) {
-    if (query("PRAGMA journal_mode=WAL").next() == false)
-        throw Error("DATABASE", "Cannot configure WAL");
-    auto mode = query("PRAGMA journal_mode");
+    auto mode = query("PRAGMA journal_mode=WAL");
     if (!mode.next() || mode.text() != "wal")
         throw Error("DATABASE", "WAL requires a writable file");
     mode.reset();

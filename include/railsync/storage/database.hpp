@@ -29,8 +29,11 @@ class Database {
     explicit Database(const std::string& path, int busy_ms = 5000);
     void initialize(bool demo = false);
     void execute(const char* sql);
+    Statement prepare(const char* sql) {
+        return Statement(handle.get(), sql);
+    }
     template <class... Args> Statement query(const char* sql, const Args&... args) {
-        Statement s(handle.get(), sql);
+        auto s = prepare(sql);
         s.parameters(args...);
         return s;
     }

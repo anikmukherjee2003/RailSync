@@ -23,6 +23,15 @@ TEST_F(Store, RollbackOnException) {
         Error);
     EXPECT_EQ(scalar("SELECT count(*) FROM stations WHERE code='NEW'"), 0);
 }
+TEST_F(Store, RollbackAfterPartialSeatInsert) {
+    // Force a failure after the first passenger's entire allocation was written.
+    db.execute(R"(CREATE TRIGGER fail_second BEFORE INSERT ON allocations
+                  WHEN NEW.passenger=2 BEGIN SELECT RAISE(ABORT,'test'); END)");
+    EXPECT_THROW(book(db, 1, trip("HWH", "DHN", 2, "SL")), Error);
+    EXPECT_EQ(scalar("SELECT count(*) FROM allocations"), 0);
+    EXPECT_EQ(scalar("SELECT count(*) FROM passengers"), 0);
+    EXPECT_EQ(scalar("SELECT count(*) FROM bookings"), 0);
+}
 TEST_F(Store, BusyWriterReturnsStructuredError) {
     Database competing(path, 1);
     Transaction writer(db);
@@ -51,34 +60,34 @@ TEST_F(Store, FailedFitDoesNotBlockSmallerOrDifferentIntervals) {
     EXPECT_EQ(status(db, 1, other)["status"], "CONFIRMED");
 }
 TEST_F(Store, InvalidRouteAndTrain) {
-    EXPECT_THROW(manage(db, "add_train", {{"train", "RS101"}, {"name", "x"}}), Error);
-    EXPECT_THROW(manage(db, "update_train", {{"train", "NO"}, {"name", "x"}}), Error);
-    manage(db, "add_train", {{"train", "NEW"}, {"name", "Test"}});
     Json p = {{"train", "NEW"},
+              {"name", "Test"},
               {"stops", Json::array({{{"station", "HWH"}, {"arrival", 0}, {"departure", 1}},
                                      {{"station", "BWN"}, {"arrival", 1}, {"departure", 5}}})}};
-    EXPECT_THROW(manage(db, "set_route", p), Error);
+    EXPECT_THROW(manage(db, "add_train", p), Error);
     p["stops"][1]["arrival"] = 2;
-    manage(db, "set_route", p);
     p["stops"][1]["station"] = "HWH";
-    EXPECT_THROW(manage(db, "set_route", p), Error);
+    EXPECT_THROW(manage(db, "add_train", p), Error);
+    EXPECT_EQ(scalar("SELECT count(*) FROM trains WHERE code='NEW'"), 0);
+    p["stops"][1]["station"] = "BWN";
+    manage(db, "add_train", p);
     EXPECT_EQ(route(db, p).size(), 2U);
     p["train"] = "RS101";
-    EXPECT_THROW(manage(db, "set_route", p), Error);
+    EXPECT_THROW(manage(db, "add_train", p), Error);
+    EXPECT_EQ(route(db, p).size(), 5U);
     EXPECT_THROW(resolve(db, trip("ASN", "ASN")), Error);
     EXPECT_THROW(resolve(db, trip("DHN", "HWH")), Error);
     EXPECT_THROW(resolve(db, trip("HWH", "GAYA")), Error);
 }
 TEST_F(Store, LongRouteAcrossWordBoundaries) {
     Json p = {{"train", "LONG"}, {"name", "Long Line"}, {"stops", Json::array()}};
-    manage(db, "add_train", p);
     for (int i = 0; i <= 130; ++i) {
         auto station = "L" + std::to_string(i);
         manage(db, "add_station", {{"station", station}, {"name", station}});
         p["stops"].push_back(
             {{"station", station}, {"arrival", i * 10}, {"departure", i * 10 + 1}});
     }
-    manage(db, "set_route", p);
+    manage(db, "add_train", p);
     p["date"] = "2030-03-01";
     p["coaches"] =
         Json::array({{{"coach", "C"}, {"class", "CC"}, {"capacity", 1}, {"fare_paise", 7}}});
@@ -143,8 +152,7 @@ TEST_F(Store, NoPartialAllocationWhenOneFree) {
     EXPECT_EQ(status(db, 1, w)["status"], "CANCELLED");
 }
 TEST_F(Store, DispatcherAndSession) {
-    Metrics metrics;
-    Dispatcher dispatcher{db, metrics, 60, Level::ERROR};
+    Dispatcher dispatcher{db, 60};
     Json request = {{"version", 1},
                     {"request_id", "a"},
                     {"operation", "login"},
@@ -153,7 +161,7 @@ TEST_F(Store, DispatcherAndSession) {
     auto out = dispatcher.handle(request.dump());
     ASSERT_EQ(out["success"], true);
     request["session"] = out["data"]["session"];
-    request["operation"] = "metrics";
+    request["operation"] = "add_train";
     EXPECT_EQ(dispatcher.handle(request.dump())["error"]["code"], "FORBIDDEN");
     db.execute("UPDATE sessions SET expires=0");
     EXPECT_EQ(dispatcher.handle(request.dump())["error"]["code"], "AUTH");
@@ -161,7 +169,6 @@ TEST_F(Store, DispatcherAndSession) {
     EXPECT_EQ(dispatcher.handle(request.dump())["error"]["code"], "INVALID");
     EXPECT_EQ(dispatcher.handle("[]")["success"], false);
     EXPECT_THROW(parse_request(std::string(25, '[')), Error);
-    EXPECT_EQ(metrics.fail, 4U);
 }
 TEST(Pool, BoundsExceptionsAndDrain) {
     EXPECT_THROW(Pool(0, 1), std::invalid_argument);

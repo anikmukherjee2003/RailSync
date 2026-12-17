@@ -14,10 +14,27 @@ int setting(const Json& j, const std::string& key, int low, int high) {
 }
 // Protect descriptor lifetimes while interrupting idle reads on shutdown.
 struct Connections {
-    Metrics metrics;
     std::mutex mutex;
     std::set<int> sockets;
     bool closing = false;
+
+    // Count queued and running sockets together. Workers release the pool
+    // mutex before touching this registry, so there is no reverse lock order.
+    bool admit(const std::shared_ptr<Socket>& peer, Pool& pool, const Config& c) {
+        std::lock_guard lock(mutex);
+        if (closing || sockets.size() >= static_cast<size_t>(c.connections))
+            return false;
+        sockets.insert(peer->get());
+        if (pool.submit(std::packaged_task<void()>([this, peer, &c] {
+                process(peer->get(), c);
+                std::lock_guard guard(mutex);
+                sockets.erase(peer->get());
+            })))
+            return true;
+        sockets.erase(peer->get());
+        return false;
+    }
+
     void stop() {
         std::lock_guard lock(mutex);
         closing = true;
@@ -27,15 +44,12 @@ struct Connections {
     void process(int fd, const Config& c) {
         {
             std::lock_guard lock(mutex);
-            --metrics.queued;
             if (closing)
                 return;
-            sockets.insert(fd);
-            ++metrics.active;
         }
         try {
             thread_local Database db(c.path, c.busy_ms);
-            Dispatcher dispatcher{db, metrics, c.ttl, c.threshold};
+            Dispatcher dispatcher{db, c.ttl};
             while (auto frame = receive_frame(fd, c.read_ms)) {
                 auto reply = dispatcher.handle(*frame);
                 send_frame(fd, reply.dump(), c.write_ms);
@@ -47,14 +61,11 @@ struct Connections {
                 } catch (const Error&) {
                 }
             }
-            if (c.threshold == Level::DEBUG || e.code == "DATABASE")
-                log(e.code == "DATABASE" ? Level::ERROR : Level::DEBUG, "connection=" + e.code);
+            if (e.code == "DATABASE")
+                log(Level::ERROR, e.what());
         } catch (...) {
             log(Level::ERROR, "Connection handler failed");
         }
-        std::lock_guard lock(mutex);
-        --metrics.active;
-        sockets.erase(fd);
     }
 };
 } // namespace
@@ -63,8 +74,7 @@ Config::Config(const Json& j)
       workers(setting(j, "workers", 1, 256)), queue(setting(j, "queue", 1, 8192)),
       connections(setting(j, "max_connections", 1, 10000)),
       read_ms(setting(j, "read_ms", 1, 600000)), write_ms(setting(j, "write_ms", 1, 600000)),
-      busy_ms(setting(j, "busy_ms", 0, 600000)), ttl(setting(j, "session_seconds", 1, 2592000)),
-      threshold(level(field(j, "log_level"))) {}
+      busy_ms(setting(j, "busy_ms", 0, 600000)), ttl(setting(j, "session_seconds", 1, 2592000)) {}
 void serve(const Config& c) {
     sigset_t signals;
     sigemptyset(&signals);
@@ -80,7 +90,6 @@ void serve(const Config& c) {
     Pool pool(static_cast<size_t>(c.workers), static_cast<size_t>(c.queue));
     std::cout << "READY " << listener.port() << std::endl;
     pollfd watched[] = {{listener.get(), POLLIN, 0}, {events.get(), POLLIN, 0}};
-    auto& m = connections.metrics;
     while (true) {
         if (poll(watched, 2, -1) < 0) {
             if (errno == EINTR)
@@ -93,18 +102,7 @@ void serve(const Config& c) {
         if (!peer)
             continue;
         auto socket = std::make_shared<Socket>(std::move(*peer));
-        bool accepted = false;
-        {
-            std::lock_guard lock(connections.mutex);
-            if (m.active.load() + m.queued.load() < static_cast<uint64_t>(c.connections)) {
-                ++m.queued;
-                accepted = pool.submit(std::packaged_task<void()>(
-                    [socket, &connections, &c] { connections.process(socket->get(), c); }));
-                if (!accepted)
-                    --m.queued;
-            }
-        }
-        if (!accepted) {
+        if (!connections.admit(socket, pool, c)) {
             try {
                 send_frame(socket->get(),
                            failure("", Error("OVERLOADED", "Connection limit reached")).dump(), 50);
@@ -112,6 +110,7 @@ void serve(const Config& c) {
             }
         }
     }
+    log(Level::INFO, "Stopping server");
     pool.close();
     connections.stop();
 }

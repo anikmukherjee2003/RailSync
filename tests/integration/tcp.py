@@ -124,25 +124,22 @@ def exercise(folder):
     credentials = dict(username='traveller', password=PASSWORD)
     with running(cfg) as port:
         cli(port, 'register', dict(credentials, role='ADMIN'))
-        menu = ['2', 'manager', PASSWORD, '11', '6', '3', '2030-01-15',
+        menu = ['2', 'manager', PASSWORD, '3', '2030-01-15',
                 'HWH', 'DHN', 'CC', '9', '0']
         terminal = subprocess.run([CLIENT, '--port', str(port)], input='\n'.join(menu) + '\n',
                                   text=True, stdout=subprocess.PIPE, check=True, timeout=20)
-        assert 'Administration' in terminal.stdout and 'active_connections' in terminal.stdout
         assert 'Damodar Express' in terminal.stdout and 'Bengal Intercity' not in terminal.stdout
         assert PASSWORD not in terminal.stdout and '"session"' not in terminal.stdout
         cli(port, 'register', credentials, error='CONFLICT')
         cli(port, 'login', dict(credentials, password='wrong'), error='AUTH')
         token = cli(port, 'login', credentials)['session']
-        cli(port, 'metrics', session=token, error='FORBIDDEN')
+        cli(port, 'add_station', dict(station='PNBE', name='Patna'), token, 'FORBIDDEN')
         cli(port, 'history', error='AUTH')
         admin = cli(port, 'login', dict(credentials, username='manager'))['session']
         cli(port, 'add_station', dict(station='PNBE', name='Patna'), admin)
-        cli(port, 'add_train', dict(train='X', name='Special'), admin)
-        cli(port, 'update_train', dict(train='X', name='Patna Special'), admin)
         stops = [dict(station=s, arrival=i*120, departure=i*120+5)
                  for i, s in enumerate(['GAYA', 'PNBE'])]
-        cli(port, 'set_route', dict(train='X', stops=stops), admin)
+        cli(port, 'add_train', dict(train='X', name='Patna Special', stops=stops), admin)
         coaches = [{'coach': 'A1', 'capacity': 2, 'class': 'AC', 'fare_paise': 5600}]
         j = cli(port, 'create_journey', dict(train='X', date='2030-01-15', coaches=coaches), admin)
         assert len(cli(port, 'route', dict(train='X'), token)) == 2
@@ -161,11 +158,8 @@ def exercise(folder):
         assert cli(port, 'pnr', dict(pnr=a['pnr']), token)['status'] == 'CANCELLED'
         protocol(port, token)
         last_seat(port, token)
-        metrics = cli(port, 'metrics', session=admin)
-        assert metrics['confirmed'] == 2 and metrics['waitlisted'] == 100
-        assert metrics['cancellations'] == 1 and metrics['busy'] == 0
         cli(port, 'logout', session=admin)
-        cli(port, 'metrics', session=admin, error='AUTH')
+        cli(port, 'logout', session=admin, error='AUTH')
         idle = connect(port)
         # A successful connect can still be in the kernel backlog. Complete
         # a round trip so shutdown is testing an idle worker-owned socket.
@@ -186,6 +180,8 @@ def exercise(folder):
         assert sql.execute('pragma integrity_check').fetchone() == ('ok',)
         assert not sql.execute('pragma foreign_key_check').fetchall()
         assert sql.execute('select count(*) from allocations').fetchone() == (6,)
+        counts = sql.execute('select status,count(*) from bookings where journey=1 group by status')
+        assert dict(counts) == {'CONFIRMED': 1, 'WAITLISTED': 99}
         assert not sql.execute('''select p.id from passengers p join bookings b on b.id=p.booking
            left join allocations a on a.passenger=p.id group by p.id
            having count(a.segment) != case when b.status='CONFIRMED' then b.last-b.first else 0 end
@@ -199,17 +195,18 @@ def exercise(folder):
             assert receive(excess)['error']['code'] == 'OVERLOADED'
             idle.sendall(frame(b'{}'))
             assert receive(idle)['error']['code'] == 'INVALID'
-    cfg.write_text(json.dumps(dict(CONFIG, port=0, database=str(db), log_level='ERROR')))
+    cfg.write_text(json.dumps(dict(CONFIG, port=0, database=str(db))))
     with running(cfg) as port:
-        csv_file = folder / 'timed.csv'
+        csv_file = folder / 'search.csv'
         subprocess.run([BIN / 'railsync_bench', '--port', str(port), '--csv', csv_file,
-                        '--clients', '2', '--workload', 'mixed', '--seconds', '1',
-                        '--search-pct', '100', '--contention', '10'], check=True, timeout=30)
+                        '--clients', '2', '--workload', 'search', '--requests', '20'],
+                       check=True, timeout=30)
         rows = csv_file.read_text().splitlines()
         assert len(rows) == 2
         sample = dict(zip(rows[0].split(','), rows[1].split(',')))
-        assert float(sample['seconds']) >= 1 and int(sample['completed']) > 0
-        assert sample['searches'] == sample['attempts']
+        assert sample['total'] == sample['completed'] == '20' and sample['failed'] == '0'
+        assert sample['confirmed'] == sample['waitlisted'] == '0'
+        assert float(sample['rps']) > 0 and float(sample['p95_ms']) > 0
 
 
 if __name__ == '__main__':

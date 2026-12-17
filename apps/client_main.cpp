@@ -55,40 +55,8 @@ Json prompt(const std::string& op) {
         auto before = ask("Before booking ID (empty for latest)");
         if (!before.empty())
             p["before"] = std::stoll(before);
-    } else if (op == "add_station") {
-        p["station"] = ask("Station code");
-        p["name"] = ask("Station name");
-    } else if (op == "add_train" || op == "update_train" || op == "route" || op == "set_route" ||
-               op == "create_journey") {
+    } else if (op == "route")
         p["train"] = ask("Train code");
-        if (op == "set_route") {
-            p["stops"] = Json::array();
-            while (true) {
-                auto station = ask("Station code (empty to finish)");
-                if (station.empty())
-                    break;
-                auto a = std::stoll(ask("Arrival minutes since midnight"));
-                auto d = std::stoll(ask("Departure minutes since midnight"));
-                p["stops"].push_back({{"station", station}, {"arrival", a}, {"departure", d}});
-            }
-        } else if (op == "create_journey") {
-            p["date"] = ask("Train date YYYY-MM-DD");
-            p["coaches"] = Json::array();
-            while (true) {
-                auto coach = ask("Coach code (empty to finish)");
-                if (coach.empty())
-                    break;
-                auto category = ask("Class");
-                auto count = std::stoll(ask("Seats"));
-                auto fare = std::stoll(ask("Fare in paise per segment"));
-                p["coaches"].push_back({{"coach", coach},
-                                        {"class", category},
-                                        {"capacity", count},
-                                        {"fare_paise", fare}});
-            }
-        } else if (op != "route")
-            p["name"] = ask("Train name");
-    }
     return p;
 }
 void display(const std::string& op, const Json& data) {
@@ -113,13 +81,9 @@ void display(const std::string& op, const Json& data) {
 }
 void interactive(const std::string& host, int port) {
     std::string token;
-    bool admin = false;
     std::vector<std::string> actions = {"exit",         "register",    "login",  "search",
                                         "availability", "book_ticket", "cancel", "pnr",
                                         "history",      "logout",      "route"};
-    std::vector<std::string> management = {"back",         "add_station", "add_train",
-                                           "update_train", "set_route",   "create_journey",
-                                           "metrics"};
     int request = 0;
     while (true) {
         try {
@@ -127,21 +91,10 @@ void interactive(const std::string& host, int port) {
                          "Availability\n"
                          "5 Book ticket  6 Cancel   7 PNR status       8 History\n9 Logout      10 "
                          "Route    0 Exit\n";
-            if (admin)
-                std::cout << "11 Administration\n";
             auto n = std::stoul(ask("Choice"));
             if (!n)
                 return;
-            std::string op;
-            if (n == 11 && admin) {
-                std::cout << "1 Add station   2 Add train  3 Rename train  4 Route and "
-                             "timetable\n5 Create journey and coaches  6 Metrics  0 Back\n";
-                n = std::stoul(ask("Admin choice"));
-                if (!n)
-                    continue;
-                op = management.at(n);
-            } else
-                op = actions.at(n);
+            const auto& op = actions.at(n);
             auto payload = prompt(op);
             auto socket = Socket::connect_to(host, port);
             auto r = call(socket.get(), std::to_string(++request), op, payload, token);
@@ -152,11 +105,9 @@ void interactive(const std::string& host, int port) {
             auto& data = r.at("data");
             if (op == "login") {
                 token = data.at("session").get<std::string>();
-                admin = data.at("role") == "ADMIN";
                 data.erase("session");
             } else if (op == "logout") {
                 token.clear();
-                admin = false;
             }
             display(op, data);
         } catch (const Error& e) {

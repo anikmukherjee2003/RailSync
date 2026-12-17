@@ -18,7 +18,7 @@ Each frame starts with a four-byte unsigned big-endian length, excluding the hea
 }
 ```
 
-Every request needs an object payload. Session may be omitted for `register` and `login`. Codes are case-sensitive ASCII letters, digits, underscore, dot or hyphen, 1–32 bytes. Use a code for request IDs and operations. IDs are logged and echoed only. Never put credentials or personal data there. Sending a second booking with the same ID can create a second ticket.
+Every request needs an object payload. Session may be omitted for `register` and `login`. Codes are case-sensitive ASCII letters, digits, underscore, dot or hyphen, 1–32 bytes. Use a code for request IDs and operations. Replies echo the ID for correlation. Never put credentials or personal data there. Sending a second booking with the same ID can create a second ticket.
 
 A successful reply carries `request_id`, `success: true` and `data`. For example, logging out returns `{"request_id":"demo-2","success":true,"data":{}}`. Errors carry `success: false` and `error` with `code` and `message`. Unreadable or unvalidated IDs yield an empty ID. Unknown extra payload keys are ignored. Public registration always creates a passenger.
 
@@ -37,20 +37,15 @@ A successful reply carries `request_id`, `success: true` and `data`. For example
 | cancel | pnr | Owner's whole ticket changes to CANCELLED |
 | history | optional before booking ID | Newest 50 summaries with smaller IDs. Pass the last ID for another page |
 | add_station | station, name | Admin creates station |
-| add_train / update_train | train, name | Admin creates or renames a service |
-| set_route | train, stops | Admin replaces stops and schedule before any run |
+| add_train | train, name, stops | Admin creates a train and its ordered schedule atomically |
 | create_journey | train, date, coaches | Admin creates run and inventory, returns journey_id |
-| metrics | empty | Admin process counters |
 
 Dates are valid Gregorian `YYYY-MM-DD` train origin dates. Times are integer minutes from midnight on that date, including offsets past midnight. Use 2–512 unique stops, increasing arrival after previous departure and departure at or after arrival, up to 43200 minutes. Names are nonblank and at most 80 bytes. Control characters are rejected. IDs must be positive integers. Use 1–32 coaches, each with a unique code and 1–200 seats. Prices range from 1 to 10000000 paise per passenger per elementary segment. Use one price per class on a run.
 
-Example payloads for a new service using existing stations follow.
+Send these payloads to `add_train` and then `create_journey` using an admin session. Station codes must already exist.
 
 ```json
-{"train":"NX","name":"Night Express"}
-```
-```json
-{"train":"NX","stops":[{"station":"HWH","arrival":1320,"departure":1320},{"station":"DHN","arrival":1575,"departure":1575}]}
+{"train":"NX","name":"Night Express","stops":[{"station":"HWH","arrival":1320,"departure":1320},{"station":"DHN","arrival":1575,"departure":1575}]}
 ```
 ```json
 {"train":"NX","date":"2030-01-16","coaches":[{"coach":"S1","class":"SL","capacity":72,"fare_paise":16000}]}

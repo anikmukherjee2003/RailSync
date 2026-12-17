@@ -3,11 +3,9 @@
 #include <set>
 namespace rs {
 namespace {
-void set_route(Database& db, const Json& p, const std::string& train) {
+void add_train(Database& db, const Json& p, const std::string& train) {
     const auto& stops = items(p, "stops", 2, 512);
-    require(!db.query("SELECT 1 FROM journeys WHERE train=?", train).next(),
-            "Route already in service");
-    db.query("DELETE FROM stops WHERE train=?", train).run();
+    db.query("INSERT INTO trains VALUES(?,?)", train, field(p, "name")).run();
     Id index = 0, previous = -1;
     std::set<std::string> seen;
     for (const auto& stop : stops) {
@@ -34,8 +32,7 @@ Id create_journey(Database& db, const Json& p, const std::string& train) {
         auto [entry, added] = fares.emplace(category, price);
         require(added || entry->second == price, "Use one fare per class");
         db.query("INSERT INTO coaches VALUES(?,?,?,?)", journey, label, category, price).run();
-        auto seat =
-            db.query("INSERT INTO seats(journey,coach,number) VALUES(?,?,?)", journey, label, 1);
+        auto seat = db.prepare("INSERT INTO seats(journey,coach,number) VALUES(?,?,?)");
         for (Id i = 1; i <= capacity; ++i) {
             seat.reset();
             seat.parameters(journey, label, i);
@@ -50,20 +47,12 @@ Json manage(Database& db, const std::string& op, const Json& p) {
     Json result = Json::object();
     if (op == "add_station")
         db.query("INSERT INTO stations VALUES(?,?)", code(p, "station"), field(p, "name")).run();
-    else {
-        auto train = code(p, "train");
-        if (op == "add_train")
-            db.query("INSERT INTO trains VALUES(?,?)", train, field(p, "name")).run();
-        else if (op == "update_train") {
-            db.query("UPDATE trains SET name=? WHERE code=?", field(p, "name"), train).run();
-            require(db.changed() == 1, "Unknown train");
-        } else if (op == "set_route")
-            set_route(db, p, train);
-        else if (op == "create_journey")
-            result["journey_id"] = create_journey(db, p, train);
-        else
-            throw Error("INVALID", "Unknown operation");
-    }
+    else if (op == "add_train")
+        add_train(db, p, code(p, "train"));
+    else if (op == "create_journey")
+        result["journey_id"] = create_journey(db, p, code(p, "train"));
+    else
+        throw Error("INVALID", "Unknown operation");
     tx.commit();
     return result;
 }

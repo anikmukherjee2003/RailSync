@@ -1,10 +1,7 @@
 #include "railsync/common/common.hpp"
 #include <algorithm>
-#include <ctime>
-#include <iomanip>
 #include <iostream>
 #include <syncstream>
-#include <thread>
 
 namespace rs {
 void require(bool ok, const std::string& message) {
@@ -54,32 +51,8 @@ const Json& items(const Json& p, const char* key, size_t low, size_t high) {
             "Invalid array " + std::string(key));
     return *i;
 }
-constexpr std::string_view names[] = {"DEBUG", "INFO", "WARN", "ERROR"};
-Level level(std::string_view s) {
-    for (int i = 0; i < 4; ++i)
-        if (s == names[i])
-            return static_cast<Level>(i);
-    throw Error("INVALID", "Invalid log level");
-}
-void log(Level severity, const std::string& msg) {
-    auto now = std::time(nullptr);
-    std::tm utc{};
-    gmtime_r(&now, &utc);
-    std::osyncstream(std::cerr) << std::put_time(&utc, "%FT%TZ") << " "
-                                << names[static_cast<int>(severity)]
-                                << " thread=" << std::this_thread::get_id() << " " << msg << "\n";
-}
-Json Metrics::snapshot() const {
-    auto good = success.load(), bad = fail.load(), total = good + bad;
-    return {{"active_connections", active.load()},
-            {"queue_depth", queued.load()},
-            {"requests", total},
-            {"successful", good},
-            {"unsuccessful", bad},
-            {"confirmed", confirmed.load()},
-            {"waitlisted", waiting.load()},
-            {"cancellations", cancelled.load()},
-            {"busy", busy.load()},
-            {"average_us", total ? micros.load() / total : 0}};
+void log(Level severity, std::string_view message) {
+    std::osyncstream(std::cerr) << (severity == Level::INFO ? "INFO " : "ERROR ") << message
+                                << '\n';
 }
 } // namespace rs

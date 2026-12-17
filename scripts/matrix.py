@@ -1,77 +1,57 @@
-"""Isolate each data point and record server process resource usage on Linux."""
+"""Run repeated TCP trials, each with a new server and seeded SQLite file."""
 import csv
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 
 binary = Path(sys.argv[1]).resolve()
-out = Path(sys.argv[2]).resolve()
+output = Path(sys.argv[2]).resolve() / 'tcp.csv'
 base = json.loads(Path('config/server.json').read_text())
-results = out / 'tcp.csv'
-if results.exists():
-    raise SystemExit("Choose a new results directory")
-count = int(os.getenv('REQUESTS', '1000'))
-levels = [int(x) for x in os.getenv('CLIENTS', '1 10 25 50 100 500').split()]
-pools = [int(x) for x in os.getenv('WORKERS', '4 8 16 32').split()]
-workloads = os.getenv('WORKLOADS', 'search booking mixed hot churn').split()
+if output.exists():
+    raise SystemExit('Choose a new output directory')
 
 
-def usage(pid):
-    fields = Path(f'/proc/{pid}/stat').read_text().split()
-    return (int(fields[13]) + int(fields[14])) / os.sysconf('SC_CLK_TCK')
+def trial(folder, workload, clients, requests):
+    config = folder / 'server.json'
+    db = folder / 'reservations.db'
+    config.write_text(json.dumps(dict(base, database=str(db), port=0, queue=512,
+                                      max_connections=520, busy_ms=15000)))
+    with subprocess.Popen([binary / 'railsync_server', '--config', config, '--seed'],
+                          stdout=subprocess.PIPE, text=True) as server:
+        try:
+            ready, port = server.stdout.readline().split()
+            if ready != 'READY':
+                raise RuntimeError('Server startup failed')
+            subprocess.run([binary / 'railsync_bench', '--port', port, '--workload', workload,
+                            '--clients', str(clients), '--requests', str(requests),
+                            '--csv', output], check=True)
+        finally:
+            server.terminate()
+            if server.wait(timeout=30) != 0:
+                raise RuntimeError('Server shutdown failed')
+
+    with sqlite3.connect(db) as sql:
+        assert sql.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert not sql.execute('PRAGMA foreign_key_check').fetchall()
+        counts = dict(sql.execute('SELECT status,count(*) FROM bookings GROUP BY status'))
+        expected = {'search': 0, 'booking': min((requests+1)//2, 144) + min(requests//2, 72), 'hot': 1}[workload]
+        waiting = 0 if workload == 'search' else requests - expected
+        assert counts.get('CONFIRMED', 0) == expected and counts.get('WAITLISTED', 0) == waiting
+        assert not sql.execute("""SELECT p.id FROM passengers p JOIN bookings b ON p.booking=b.id
+            LEFT JOIN allocations a ON a.passenger=p.id GROUP BY p.id
+            HAVING count(a.segment) != CASE WHEN b.status='CONFIRMED' THEN b.last-b.first ELSE 0 END
+            OR count(DISTINCT a.seat)>1 OR min(a.segment)<b.first OR max(a.segment)>=b.last""").fetchall()
+    with output.open() as stream:
+        row = list(csv.DictReader(stream))[-1]
+        assert int(row['completed']) == requests and int(row['failed']) == 0
+        assert int(row['confirmed']) == expected and int(row['waitlisted']) == waiting
 
 
-def measure(folder, workers, clients, workload):
-    config = folder / 'config.json'
-    database = folder / 'bench.db'
-    config.write_text(json.dumps(dict(base, port=0, database=str(database), workers=workers,
-                                      queue=1024, max_connections=1100, busy_ms=15000,
-                                      log_level='ERROR')))
-    proc = subprocess.Popen([binary / 'railsync_server', '--config', config, '--seed'],
-                            stdout=subprocess.PIPE, text=True)
-    try:
-        ready = proc.stdout.readline().split()
-        if not ready or ready[0] != 'READY':
-            raise RuntimeError('Server startup failed')
-        start = time.monotonic()
-        cpu = usage(proc.pid)
-        result = subprocess.run([binary / 'railsync_bench', '--port', ready[1],
-                                 '--clients', str(clients), '--workers', str(workers),
-                                 '--workload', workload, '--seed', '42', '--requests', str(count),
-                                 '--csv', results])
-        if result.returncode not in (0, 2):
-            raise RuntimeError('Benchmark could not run')
-        used = usage(proc.pid) - cpu
-        wall = time.monotonic() - start
-        high = next(line.split()[1] for line in Path(f'/proc/{proc.pid}/status')
-                    .read_text().splitlines() if line.startswith('VmHWM:'))
-    finally:
-        proc.terminate()
-        if proc.wait(timeout=30) != 0:
-            raise RuntimeError('Server shutdown failed')
-    with sqlite3.connect(database) as db:
-        assert db.execute("pragma integrity_check").fetchone() == ('ok',)
-        assert not db.execute("pragma foreign_key_check").fetchall()
-        assert not db.execute("""select p.id from passengers p join bookings b on p.booking=b.id
-            left join allocations a on a.passenger=p.id group by p.id
-            having count(a.segment) != case when b.status='CONFIRMED' then b.last-b.first else 0 end
-            or count(distinct a.seat)>1 or min(a.segment)<b.first or max(a.segment)>=b.last""").fetchall()
-        if workload == 'hot':
-            assert db.execute("select count(*) from bookings where status='CONFIRMED'").fetchone()[0] == 1
-    return [workload, workers, clients, round(wall, 4), round(100*used/wall, 2), high]
-
-
-with (out / 'server.csv').open('x', newline='') as file:
-    writer = csv.writer(file, lineterminator='\n')
-    writer.writerow(['workload', 'workers', 'clients', 'wall_s', 'server_cpu_pct', 'peak_kib'])
-    for workload in workloads:
-        for workers in pools:
-            for clients in levels:
-                with tempfile.TemporaryDirectory(prefix='railsync-bench-') as tmp:
-                    writer.writerow(measure(Path(tmp), workers, clients, workload))
-                    file.flush()
+for repeat in range(3):
+    for clients in (1, 10, 50, 100, 500):
+        for workload in ('search', 'booking', 'hot'):
+            with tempfile.TemporaryDirectory(prefix='railsync-bench-') as tmp:
+                trial(Path(tmp), workload, clients, 2000)

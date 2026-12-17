@@ -34,8 +34,7 @@ bool confirm(Database& db, Id booking, const Trip& t, const std::vector<Id>& peo
         .run();
     if (db.changed() != 1)
         throw Error("CONFLICT", "Booking state changed");
-    auto insert = db.query("INSERT INTO allocations VALUES(?,?,?,?,?)", t.journey, seats.front(),
-                           t.first, booking, people.front());
+    auto insert = db.prepare("INSERT INTO allocations VALUES(?,?,?,?,?)");
     for (size_t i = 0; i < people.size(); ++i) {
         for (Id segment = t.first; segment < t.last; ++segment) {
             insert.reset();
@@ -133,6 +132,7 @@ Json book(Database& db, Id user, const Json& p) {
     std::vector<std::string> names;
     for (const auto& person : items(p, "passengers", 1, 12))
         names.push_back(field(person, "name"));
+    // Acquire the SQLite writer slot before reading inventory or picking seats.
     Transaction tx(db);
     auto trip = resolve(db, p);
     require(static_cast<Id>(names.size()) <= inventory(db, trip).first,
@@ -169,6 +169,7 @@ Json cancel(Database& db, Id user, const Json& p) {
     q.reset();
     db.query("DELETE FROM allocations WHERE booking=?", id).run();
     db.query("UPDATE bookings SET status='CANCELLED' WHERE id=?", id).run();
+    // Promotion sees the released legs before any other writer can claim them.
     if (old == "CONFIRMED")
         promote(db, t.journey, t.category, t.first, t.last);
     tx.commit();

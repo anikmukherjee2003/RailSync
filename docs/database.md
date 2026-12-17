@@ -15,7 +15,7 @@ erDiagram
     SEATS ||--o{ ALLOCATIONS : occupies
 ```
 
-Read [schema.sql](../database/schema.sql) alongside [engine.cpp](../src/booking/engine.cpp). A train has one ordered schedule. Stops have a unique station per train and a zero-based index. The service freezes stops after the first dated journey. Each journey has independent coaches and inventory. Capacity is the number of seat rows. Coaches in the same class must have equal per-segment fares, checked during creation. All prices are integer paise. Bookings reference stable intervals and classes. A train rename updates the display name for all dates.
+The [schema](../database/schema.sql) separates a train's fixed route from its dated journeys. Each station occurs at most once per train. The catalog inserts the train and all zero-based stops in one transaction. Each journey has independent coaches and seat inventory. Coaches of the same class must have equal per-segment fares in integer paise. The [reservation engine](../src/booking/engine.cpp) references stable stop indices and class codes.
 
 ## Seat model
 
@@ -36,7 +36,7 @@ A request from index `a` to `b` reserves `[a,b)`. Intervals overlap exactly when
 
 `free_seats` uses an indexed anti-join. Each seat must have zero occupied segments in the interval. Checking the minimum free count across legs would miss cases in which different seats are free on different legs. Candidates are sorted by coach code lexicographically and then numeric seat. A passenger stays on the same seat throughout. Parties may span coaches of the same class.
 
-## Invariants and recovery from ordinary errors
+## Constraints and transaction boundaries
 
 - The allocation primary key is `(journey,seat,segment)`. A second holder cannot insert that key. A unique passenger/segment key also prevents assigning one passenger two seats on the same leg.
 - Composite foreign keys tie seats and bookings to the same journey and passengers to their booking. A trigger checks confirmation, class and segment bounds on insert. Service code enforces contiguous routes, full coverage, valid transitions and a constant seat per passenger. Direct arbitrary edits can still break service-level invariants.
