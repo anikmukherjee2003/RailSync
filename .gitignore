@@ -1,0 +1,11 @@
+/build*/
+/out/
+*.db
+*.db-*
+*.sqlite*
+*.log
+.cache/
+compile_commands.json
+.env
+.vscode/
+.idea/

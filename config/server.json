@@ -1,0 +1,13 @@
+{
+  "bind": "127.0.0.1",
+  "port": 7575,
+  "database": "railsync.db",
+  "workers": 8,
+  "queue": 128,
+  "max_connections": 136,
+  "read_ms": 15000,
+  "write_ms": 5000,
+  "busy_ms": 5000,
+  "session_seconds": 3600,
+  "log_level": "INFO"
+}

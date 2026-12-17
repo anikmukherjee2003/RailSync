@@ -1,0 +1,5 @@
+#pragma once
+namespace rs {
+inline constexpr char schema[] = R"SQL(@SCHEMA@)SQL";
+inline constexpr char seed[] = R"SQL(@SEED@)SQL";
+}
